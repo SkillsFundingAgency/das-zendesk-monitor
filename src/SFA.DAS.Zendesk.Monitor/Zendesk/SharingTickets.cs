@@ -27,13 +27,17 @@ namespace SFA.DAS.Zendesk.Monitor.Zendesk
 
         public async Task<long[]> GetTicketsForSharing()
         {
-            var search = string.Join(" ", AllSharingTags.Select(x => $"tags:{x}"));
+            var search = string.Join(" ", AllSharingTags.Select(x => $"tags:{x}")) + " status<closed";
             var response = await api.SearchTickets(search);
             return response?.Results?
                 .Where(TicketContainsSharingTag)
+                .Where(x => !IsClosed(x))
                 .Select(x => x.Id).ToArray()
                 ?? Array.Empty<long>();
         }
+
+        private static bool IsClosed(Ticket ticket) =>
+            string.Equals(ticket.Status, "closed", StringComparison.OrdinalIgnoreCase);
 
         private bool TicketContainsSharingTag(Ticket ticket) =>
             GetSharingTagsInTicket(ticket).Any();
