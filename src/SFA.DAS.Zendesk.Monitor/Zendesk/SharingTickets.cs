@@ -20,6 +20,14 @@ namespace SFA.DAS.Zendesk.Monitor.Zendesk
         public async Task<Option<SharedTicket>> GetTicketForSharing(long id)
         {
             var response = await api.GetTicketWithRequiredSideloads(id);
+
+            // The ticket may have closed since it was found (timer) or notified (webhook).
+            // Closed tickets can't be updated in Zendesk, so don't try to share them.
+            if (IsClosed(response.Ticket))
+            {
+                return Option<SharedTicket>.None;
+            }
+
             var comments = await api.GetTicketComments(response.Ticket);
             var audits = await api.GetTicketAudits(response.Ticket);
             return await SharedTicket.Create(response, comments, audits).ToOption();
@@ -27,13 +35,17 @@ namespace SFA.DAS.Zendesk.Monitor.Zendesk
 
         public async Task<long[]> GetTicketsForSharing()
         {
-            var search = string.Join(" ", AllSharingTags.Select(x => $"tags:{x}"));
+            var search = string.Join(" ", AllSharingTags.Select(x => $"tags:{x}")) + " status<closed";
             var response = await api.SearchTickets(search);
             return response?.Results?
                 .Where(TicketContainsSharingTag)
+                .Where(x => !IsClosed(x))
                 .Select(x => x.Id).ToArray()
                 ?? Array.Empty<long>();
         }
+
+        private static bool IsClosed(Ticket ticket) =>
+            string.Equals(ticket.Status, "closed", StringComparison.OrdinalIgnoreCase);
 
         private bool TicketContainsSharingTag(Ticket ticket) =>
             GetSharingTagsInTicket(ticket).Any();

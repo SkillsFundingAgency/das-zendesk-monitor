@@ -233,5 +233,22 @@ namespace SFA.DAS.Zendesk.Monitor.UnitTests
 
             await middleware.DidNotReceive().SolveTicket(Arg.Any<Middleware.EventWrapper>());
         }
+
+        [Theory, ZendeskAutoData]
+        public async Task Does_not_send_closed_ticket_to_middleware(
+            [Frozen] FakeZendeskApi zendesk,
+            [Frozen] Middleware.IApi middleware,
+            Watcher sut,
+            [Pending.Escalated] Ticket ticket)
+        {
+            ticket.Status = "closed";
+            zendesk.Tickets.Add(ticket);
+
+            await sut.ShareTicket(ticket.Id);
+
+            await middleware.DidNotReceive().EscalateTicket(Arg.Any<Middleware.EventWrapper>());
+            zendesk.Tickets.First(x => x.Id == ticket.Id).Tags
+                .Should().NotContain("sending_middleware_escalated");
+        }
     }
 }

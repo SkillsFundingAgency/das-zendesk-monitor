@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.Azure.Functions.Worker;
 using Xunit;
 
+namespace SFA.DAS.Zendesk.Monitor.UnitTests;
 public class HttpRequestDataExtensionsTests
 {
     private readonly Mock<HttpRequestData> _mockRequest;
@@ -59,5 +60,27 @@ public class HttpRequestDataExtensionsTests
 
         result.IsFaulted.Should().BeTrue();
         result.IfFail(ex => ex.Message.Should().Be("Deserialized model is null."));
+    }
+
+    [Fact]
+    public async Task GetJsonBody_NotifyTicketIdAsNumber_ReturnsSuccess()
+    {
+        SetupRequestBody("{\"id\": 91730}");
+
+        var result = await _mockRequest.Object.GetJsonBody<NotifyTicket, NotifyTicketValidator>();
+
+        result.IsSuccess.Should().BeTrue();
+        result.IfSucc(model => model.Id.Should().Be(91730));
+    }
+
+    [Fact]
+    public async Task GetJsonBody_NotifyTicketIdAsString_ReturnsSuccess()
+    {
+        SetupRequestBody("{\"id\": \"91730\"}");
+
+        var result = await _mockRequest.Object.GetJsonBody<NotifyTicket, NotifyTicketValidator>();
+
+        result.IsSuccess.Should().BeTrue();
+        result.IfSucc(model => model.Id.Should().Be(91730));
     }
 }

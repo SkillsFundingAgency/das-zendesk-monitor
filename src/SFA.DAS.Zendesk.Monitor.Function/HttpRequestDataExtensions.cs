@@ -1,8 +1,9 @@
-﻿using System.Net;
-using System.Text.Json;
-using FluentValidation;
+﻿using FluentValidation;
 using LanguageExt.Common;
 using Microsoft.Azure.Functions.Worker.Http;
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ZenWatchFunction
 {
@@ -16,7 +17,11 @@ namespace ZenWatchFunction
             {
                 using var reader = new StreamReader(request.Body);
                 var content = await reader.ReadToEndAsync();
-                var model = JsonSerializer.Deserialize<TModel>(content, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                var model = JsonSerializer.Deserialize<TModel>(content, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true,
+                    NumberHandling = JsonNumberHandling.AllowReadingFromString
+                });
 
                 if (model == null)
                 {

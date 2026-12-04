@@ -57,6 +57,29 @@ namespace SFA.DAS.Zendesk.Monitor.UnitTests
         }
 
         [Theory, AutoDomainData]
+        public async Task Excludes_closed_tickets_from_search([Frozen] IApi zendesk, Watcher sut)
+        {
+            await sut.GetTicketsForSharing();
+
+            await zendesk.Received().SearchTickets(
+                Verify.That<string>(x => x.Should().Contain("status<closed")));
+        }
+
+        [Theory]
+        [MemberAutoDomainData(nameof(Tags))]
+        public async Task Ignores_closed_tickets_with_tag(string tagName, [Frozen] IApi zendesk, Watcher sut, Ticket ticket)
+        {
+            ticket.Tags = new List<string> { tagName };
+            ticket.Status = "closed";
+            zendesk.SearchTickets(Arg.Any<string>())
+                .Returns(SearchResponse.Create(ticket));
+
+            var result = await sut.GetTicketsForSharing();
+
+            result.Should().BeEmpty();
+        }
+
+        [Theory, AutoDomainData]
         public async Task Handles_no_results([Frozen] IApi zendesk, Watcher sut)
         {
             zendesk.SearchTickets(Arg.Any<string>())
@@ -117,7 +140,7 @@ namespace SFA.DAS.Zendesk.Monitor.UnitTests
                 return fixture;
             }
         }
- 
+
         public class MemberAutoDomainDataAttribute : MemberAutoDataAttribute
         {
             public MemberAutoDomainDataAttribute(string memberName, params object[] parameters)
