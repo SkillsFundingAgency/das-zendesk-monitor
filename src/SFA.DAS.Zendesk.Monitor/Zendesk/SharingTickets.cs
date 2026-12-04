@@ -20,6 +20,14 @@ namespace SFA.DAS.Zendesk.Monitor.Zendesk
         public async Task<Option<SharedTicket>> GetTicketForSharing(long id)
         {
             var response = await api.GetTicketWithRequiredSideloads(id);
+
+            // The ticket may have closed since it was found (timer) or notified (webhook).
+            // Closed tickets can't be updated in Zendesk, so don't try to share them.
+            if (IsClosed(response.Ticket))
+            {
+                return Option<SharedTicket>.None;
+            }
+
             var comments = await api.GetTicketComments(response.Ticket);
             var audits = await api.GetTicketAudits(response.Ticket);
             return await SharedTicket.Create(response, comments, audits).ToOption();

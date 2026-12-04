@@ -263,5 +263,23 @@ namespace SFA.DAS.Zendesk.Monitor.UnitTests
                 Verify.That<Middleware.EventWrapper>(
                     body => body.Should().BeEquivalentTo(expected)));
         }
+
+        [Theory, ZendeskAutoData]
+        public async Task Does_not_send_closed_ticket_to_middleware(
+            [Frozen] FakeZendeskApi zendesk,
+            [Frozen] Middleware.IApi middleware,
+            Watcher sut,
+            [Pending.HandedOff] Ticket ticket)
+        {
+            ticket.Status = "closed";
+            zendesk.Tickets.Add(ticket);
+
+            await sut.ShareTicket(ticket.Id);
+
+            await middleware.DidNotReceive().HandOffTicket(Arg.Any<Middleware.EventWrapper>());
+            zendesk.Tickets.First(x => x.Id == ticket.Id).Tags
+                .Should().Contain("pending_middleware_handedoff")
+                .And.NotContain("sending_middleware_handedoff");
+        }
     }
 }
