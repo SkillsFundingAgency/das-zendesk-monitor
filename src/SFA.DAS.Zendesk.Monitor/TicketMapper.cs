@@ -132,8 +132,16 @@ namespace SFA.DAS.Zendesk.Monitor
                 ?.Split("_").Last()
             ?? "itsm";
 
-        private static string TranslateVia(ZendeskModels.Via? via) =>
-            (via?.Channel, via?.Source?.Rel) switch
+        private static string TranslateVia(ZendeskModels.Via? via)
+        {
+            // Match the old AutoMapper behaviour: a Via with no Channel produced null,
+            // so "via" was left out of the payload rather than sent as ""
+            if (via != null && via.Channel == null)
+            {
+                return null!;
+            }
+
+            return (via?.Channel, via?.Source?.Rel) switch
             {
                 ("voice", "voicemail") => "Voicemail",
                 ("voice", _) => $"Phone call ({via?.Source?.Rel})",
@@ -144,6 +152,7 @@ namespace SFA.DAS.Zendesk.Monitor
                 ("web", _) => "Web Form",
                 _ => via?.Channel?.ToLower(),
             } ?? "";
+        }
 
         private static string Str(object? value) => value?.ToString() ?? "";
 
