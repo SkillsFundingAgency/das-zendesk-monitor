@@ -1,7 +1,7 @@
 # Zendesk Monitor – Developer Guide
 
 This guide explains what the Zendesk Monitor does, how it works step by step, and how to run and test it locally.
-It describes the code on `master` (commit `b45f0fe`). The original `README.md` explains why the monitor was designed this way; this guide explains what it actually does.
+It describes the code in the .NET 10 release (branch `P2-3097_net_10_upgrade`). The original `README.md` explains why the monitor was designed this way; this guide explains what it actually does.
 
 > **New here and just want to run it?** Follow [10. Running it locally](#10-running-it-locally), then work through the [worked examples](#5-worked-examples). Come back to sections 1–9 when you need to understand why something happened.
 
@@ -37,7 +37,7 @@ Some Zendesk tickets need to be transferred to other systems: **ServiceNow** (Ti
 The monitor then reads the ticket, sends the details to the middleware (which creates or updates the record in ServiceNow/PCRM), and removes the tag so the ticket isn't sent again.
 
 Webhooks alone aren't reliable: a call can fail or be missed, Zendesk won't always retry it, and repeated failures can stop the webhook from sending, so a missed call could go unnoticed. 
-So the monitor also runs on a timer as a safety net. Because the tag stays on the ticket until the send has succeeded, the timer can pick up tickets that still have a tag – whether the webhook call was missed or an earlier send failed – and try again. (There are limits – see Known issues: the timer reads only the first page of search results, and closed tickets can't be updated.) (See `README.md` for the original design reasoning.)
+So the monitor also runs on a timer as a safety net. Because the tag stays on the ticket until the send has succeeded, the timer can pick up tickets that still have a tag – whether the webhook call was missed or an earlier send failed – and try again. (There are limits – see Known issues: the timer reads only the first page of search results.) Closed tickets are skipped, because Zendesk doesn't allow them to be updated. (See `README.md` for the original design reasoning.)
 
 ```
  Agent in Zendesk ──► Zendesk triggers add a tag ──► Zendesk Monitor ──► Middleware ──► ServiceNow / PCRM
@@ -59,7 +59,7 @@ There are two entry points, which perform the same action for one or more ticket
 | **Timer** (safety net) | `BackgroundTaskEntryPoint` | On the schedule in `MonitorCronSetting` (every 30 minutes in Azure) | The tagged tickets returned by the tag search (first page only – see Known issues) |
 
 - The **webhook** is called by Zendesk triggers (see section 6). It starts the `ShareListedTickets` orchestration for the one ticket ID.
-- The **timer** starts the `ShareAllTickets` orchestration, which first searches Zendesk for tagged tickets (one page of results – see Known issues). The timer is meant to allow only one run at a time: before starting, it checks whether the previous run is still in progress and, if so, skips this one. **This check doesn't work** – see Known issues – so overlapping runs are possible.
+- The **timer** starts the `ShareAllTickets` orchestration, which first searches Zendesk for tagged tickets (one page of results – see Known issues). Only one timer run happens at a time: before starting, it checks whether the previous run is still in progress and, if so, skips this one.
 
 Both orchestrations are **Azure Durable Functions**. They call the activity `ShareTicket` once per ticket, **one ticket at a time**, with up to **5 attempts** per ticket (a 1-second retry interval with no backoff – in practice the gaps are a little longer because of request and storage overhead). If a ticket still fails, the error is logged and the run moves on to the next ticket.
 
@@ -125,7 +125,7 @@ If no reason matches (for example an escalated ticket with no qualifying note), 
 - Remove `sending_middleware_{reason}`.
 
 **If anything fails**, the activity is retried (up to 5 attempts in total), and if it still fails the tag stays on the ticket so it's picked up again on the next timer run. What gets logged depends on where it failed:
-- **Step 3 (or building the payload) fails** – for example the 403 on a closed ticket. This happens before the send, so there's no `Error sharing … Payload: …` entry; you only see the exception and `Error processing ticket …`.
+- **Step 3 (or building the payload) fails** – for example a Zendesk error when updating the tags. This happens before the send, so there's no `Error sharing … Payload: …` entry; you only see the exception and `Error processing ticket …`.
 - **Step 4 or 5 fails** – the middleware call or the final tag update. The error is logged as `Error sharing … Payload: …`, with the full payload.
 
 ### How tag updates are written
@@ -136,7 +136,7 @@ Tag changes are made with `PUT /tickets/{id}.json` using Zendesk's *safe update*
 
 ## 5. What is sent to the middleware
 
-The body is JSON, built in `TicketProfile.cs`:
+The body is JSON, built in `TicketMapper.cs`:
 
 ```json
 {
@@ -167,7 +167,7 @@ The body is JSON, built in `TicketProfile.cs`:
 The monitor depends on triggers configured in Zendesk. These are the ones seen in PP (Prod may differ):
 
 **Solved tickets**
-- *Solved Tickets notify Zendesk Monitor* – when status **is** Solved (and the update isn't by the monitor's account): add `pending_middleware_solved` and call the monitor webhook.
+- *Solved Tickets notify Zendesk Monitor* – when status **changes to** Solved (and the update isn't by the monitor's account): add `pending_middleware_solved` and call the monitor webhook. (Changed from "is Solved" in PP in Nov 2026; not yet in PROD – see [Environments](ENVIRONMENTS.md).)
 
 **Escalations** – the agent applies the escalation macro, which adds `escalated_tag`, then:
 - *Escalation – Check Resolver group / Check Service Offering / Check escalation status / Check comment is private* – validation; if a check fails, `escalated_tag` is removed and the agent is told what's missing.
@@ -178,7 +178,7 @@ The monitor depends on triggers configured in Zendesk. These are the ones seen i
 **Other**
 - *Remove tags from closed ticket follow-up* – removes monitor tags from follow-up tickets created from closed tickets.
 
-The key triggers – *Solved Tickets notify Zendesk Monitor*, *Confirmed to escalate* and *Notifies Zendesk Monitor* – **ignore updates made by the monitor's own account** (role is not *ESFA Middleware*); the validation triggers don't. Keep that in mind when testing with the monitor's API token – your changes won't fire them. (Zendesk's own automatic update to a new ticket, a second or two after it's created, *can* fire them – see [Preparing a test ticket](#2-preparing-a-test-ticket).)
+The key triggers – *Solved Tickets notify Zendesk Monitor*, *Confirmed to escalate* and *Notifies Zendesk Monitor* – **ignore updates made by the monitor's own account** (the triggers exclude the monitor's account); the validation triggers don't. Keep that in mind when testing with the monitor's API token – your changes won't fire them. (Zendesk's own automatic update to a new ticket, a second or two after it's created, *can* fire them – see [Preparing a test ticket](#2-preparing-a-test-ticket).)
 
 ---
 
@@ -186,13 +186,14 @@ The key triggers – *Solved Tickets notify Zendesk Monitor*, *Confirmed to esca
 
 | Issue | What happens |
 |---|---|
-| **Closed tickets with a tag** | The monitor's account can't update closed tickets, so step 3 fails with **403 Forbidden** on every run. It appears the tags are added to closed tickets by the solved trigger when the satisfaction-survey automation runs, but this needs to be confirmed by the Zendesk developer. |
+| **Closed tickets with a tag** *(fixed in the .NET 10 release)* | Previously the monitor kept retrying closed tickets that still had a tag, and Zendesk rejected every update (422/403). Cause: the solved trigger excluded the wrong account and fired on "is Solved", so tags were re-added after each send. Fixed by correcting the triggers (PP done, PROD pending – see [Environments](ENVIRONMENTS.md)) and the monitor now skipping closed tickets. |
 | **Escalations made when the ticket is created** | If a ticket is created and escalated in the same save, `escalated_tag` is recorded as a `Create` event, not a `Change` event. The escalation check doesn't find it, so the ticket is **silently never sent**. |
 | **Escalation notes come from every qualifying update, not just the latest** | The monitor checks all the updates it retrieves and sends private notes from any update that contains an `escalated_tag` change. It doesn't restrict this to the latest escalation or check the tag was newly added. So an older note can be sent again, and a later escalation without a private note can still be sent using an earlier note. A note saved in a separate update from the escalation is not included. The ticket is skipped if none of the retrieved updates contains a qualifying private comment. |
-| **Timer only reads the first page of search results** | `SharingTickets.GetTicketsForSharing` makes one search request and doesn't follow `next_page`. Zendesk returns at most 100 results per page, so if the first page is full of tickets that keep failing or being skipped (e.g. closed tickets), tickets on later pages may never be processed. |
+| **Timer only reads the first page of search results** | `SharingTickets.GetTicketsForSharing` makes one search request and doesn't follow `next_page`. Zendesk returns at most 100 results per page, so if the first page is full of tickets that keep failing (e.g. blocked by the middleware firewall), tickets on later pages may never be processed. |
 | **Long tickets** | Only the first page of comments and audits is read. Very long tickets may lose notes. |
-| **Duplicates are possible by design** | If the middleware call succeeds but `MarkShared` fails, the retry sends the ticket again. The middleware is expected to cope with duplicates ("at-least-once" delivery). Overlapping timer runs (above) make duplicates more likely. |
-| **Middleware failures aren't visible in Zendesk** | A ticket stuck on `sending_…` is the only sign in Zendesk that a send failed. The details are in the function logs (`Error sharing … Payload: …`). Failures before the send don't log the payload: a step 3 failure (e.g. the closed-ticket 403) leaves the tag on `pending_…`; a failure building the payload, after step 3, leaves it on `sending_…`. |
+| **Duplicates are possible by design** | If the middleware call succeeds but `MarkShared` fails, the retry sends the ticket again. The middleware is expected to cope with duplicates ("at-least-once" delivery). |
+| **Middleware failures aren't visible in Zendesk** | A ticket stuck on `sending_…` is the only sign in Zendesk that a send failed. The details are in the function logs (`Error sharing … Payload: …`). Failures before the send don't log the payload: a step 3 failure (e.g. a Zendesk error updating the tags) leaves the tag on `pending_…`; a failure building the payload, after step 3, leaves it on `sending_…`. |
+| **Middleware firewall** | Normal note content can occasionally be blocked by the middleware's firewall (403). The ticket stays on `sending_…` and is retried every 30 minutes. See [Environments](ENVIRONMENTS.md#firewall). |
 
 ---
 
@@ -211,7 +212,7 @@ The key triggers – *Solved Tickets notify Zendesk Monitor*, *Confirmed to esca
 | ├ `Zendesk/*ResponseValidation.cs` | The rules for escalated / handed off / solved |
 | ├ `Zendesk/IApi.cs`, `IApiExtensions.cs` | Zendesk API calls, safe tag update |
 | ├ `Middleware/IApi.cs` | Middleware API calls |
-| └ `TicketProfile.cs` | Mapping from Zendesk ticket to middleware payload |
+| └ `TicketMapper.cs` | Mapping from Zendesk ticket to middleware payload |
 
 ---
 
@@ -257,6 +258,8 @@ Settings come from two places.
 - **Running locally:** add it to `local.settings.json`. If it's missing, the function won't start.
 - **Deploying via the pipeline:** make sure the variable group has a `MonitorCronSetting` variable. The pipeline passes it to the ARM template, which sets it as a Function App setting. If the variable is missing, the deployment fails.
 - **Employer config:** `MonitorCronSetting` is also listed in the employer-config definition for this repo, but that copy isn't used. It's filled from the same pipeline variable, so it needs no extra value, and it **should be removed** from the definition.
+
+For the deployed environments (which one to test in, variable groups, middleware keys, Zendesk trigger status) and troubleshooting middleware calls, see [Environments](ENVIRONMENTS.md).
 
 ---
 
@@ -326,7 +329,7 @@ It's a test tool only. It isn't part of the solution and is never deployed. See 
    | Ticket history | `+sending_…` then `-sending_…` | Tags updated as expected |
 
 ### Running the timer
-Normally leave the timer off and use `NotifyTicket`. To test the timer itself, set `AzureWebJobs.BackgroundTaskEntryPoint.Disabled` to `false` and `MonitorCronSetting` to `0 */2 * * * *` (every 2 minutes), and restart. Be aware it then processes the tagged tickets in PP (first page of search results), including old closed ones. Because of the overlapping-runs issue (see Known issues), a short interval can start a new run every 2 minutes while earlier ones are still retrying – stop the function as soon as you've finished.
+Normally leave the timer off and use `NotifyTicket`. To test the timer itself, set `AzureWebJobs.BackgroundTaskEntryPoint.Disabled` to `false` and `MonitorCronSetting` to `0 */2 * * * *` (every 2 minutes), and restart. Be aware it then processes the tagged tickets in PP (first page of search results), not just yours – stop the function as soon as you've finished.
 
 Disabling the timer doesn't stop a durable orchestration that's already started: a timer run left over from an earlier session resumes when you start the function. See "Tickets you didn't send appear in the console" in the [worked examples](#5-worked-examples).
 
@@ -439,12 +442,14 @@ Good to know:
 
 ### 3. Test in PP
 
+PP is the only fully working test environment – see [Environments](ENVIRONMENTS.md).
+
 Deploy your branch to PP as normal, after checking no-one else is using it for another branch. Then:
 
 1. **Put a ticket in the state you want to test**, in one of two ways:
    - **In the Zendesk UI, as a normal agent** (for example, escalate or solve it with the usual macro). This fires the real Zendesk triggers, and the webhook sends the ticket to the monitor within seconds. Use this to test the full end-to-end flow.
    - **Through the API** (see 2). No webhook is sent, so to get the monitor to pick up the ticket, either:
-     - **wait for the timer** – the deployed monitor checks every 30 minutes. To make this quicker, you could temporarily change the PP Function App's `MonitorCronSetting` app setting (e.g. `0 */2 * * * *` for every 2 minutes) and set it back afterwards – but **avoid this until the overlapping-runs issue is fixed** (see Known issues): runs would pile up and could send the same tickets more than once. A shorter interval also processes all the tagged PP tickets (first page), not just yours.
+     - **wait for the timer** – the deployed monitor checks every 30 minutes. To make this quicker, you could temporarily change the PP Function App's `MonitorCronSetting` app setting (e.g. `0 */2 * * * *` for every 2 minutes) and set it back afterwards. Only one run happens at a time, so this is safe, but a shorter interval also processes all the tagged PP tickets (first page), not just yours.
      - **send it yourself** – call the PP monitor's `NotifyTicket` endpoint, just as the webhook would:
        ```powershell
        Invoke-RestMethod -Method Post "<NotifyTicket URL>" -Body '{"id":12345}' -ContentType application/json
@@ -480,7 +485,7 @@ For checking an upgrade or a change to the Functions setup, Tests 2, 3 and 6 are
 
 #### Before you start
 
-1. Check `local.settings.json` has `"AzureWebJobs.BackgroundTaskEntryPoint.Disabled": "true"` (timer off), and that the quieter logging is in `host.json` (section 10, setup step 6) – without it you won't be able to follow the console.
+1. Check `local.settings.json` has `"AzureWebJobs.BackgroundTaskEntryPoint.Disabled": "true"` (timer off), and that the quieter logging is in `host.json` (section 10, setup step 5) – without it you won't be able to follow the console.
 2. Start Azurite, the middleware stub and the function (section 10, Run, steps 1–3). Watch the console for a minute: if it starts processing tickets you didn't send, see "Tickets you didn't send appear in the console" below.
 3. Open a PowerShell window and paste this once, with the PP values from the PP config entry filled in. Use this window for all the tests – variables and helpers only exist in the window you set them in.
 
@@ -682,9 +687,9 @@ Show $id                                                    # expect: no monitor
 
 ---
 
-#### Test 8 – Closed ticket with a tag (known issue) – optional
+#### Test 8 – Closed ticket with a tag is skipped – optional
 
-**What it checks:** the closed-ticket 403 from Known issues. Only run this if you need to see it for yourself – closed tickets can't be changed again, so the deployed PP monitor will hit a 403 on this ticket on every run from now on. Note the ticket number for the team.
+**What it checks:** a closed ticket with a monitor tag is skipped. Closed tickets can't be changed again, so the tag stays on this ticket permanently – note the ticket number.
 
 ```powershell
 $id = NewTicket; $id
@@ -694,10 +699,10 @@ Start-Sleep 20
 Show $id
 ```
 
-**Expect (current `master`)**
-- Function console: `Sharing Solved ticket …`, then a **403 Forbidden** error on each attempt, then `Error processing ticket …`
-- Stub: nothing – it fails before the middleware call
-- `Show`: status `closed`, `pending_middleware_solved` still there
+**Expect**
+- Function console: only `Sharing ticket …` – no error, no retries
+- Stub: nothing
+- `Show`: status `closed`, `pending_middleware_solved` still there (Zendesk won't let it be removed)
 
 ---
 
@@ -712,10 +717,10 @@ Show $id
 | `Show` straight after `Notify` still shows `pending_…` | The monitor runs in the background – `Notify` returns before it's finished | Wait a few seconds and run `Show` again (the helper waits 5 seconds) |
 | **The tag has gone but the stub shows nothing** | The deployed PP monitor got there first and sent it to the **real PP middleware** – usually because the ticket was tagged before Zendesk's automatic update to the new ticket, which fired the webhook (see "Good to know" in [Preparing a test ticket](#2-preparing-a-test-ticket)), or via PP's timer. Your local monitor then found no tag and skipped the ticket (the console shows only `Sharing ticket …`). The ticket's audit history shows `sending_…` added and removed within a second or two. | Put the pending tag back and `Notify` straight away (see "Re-run a ticket" in [Preparing a test ticket](#2-preparing-a-test-ticket)) |
 | The ticket is on `sending_…` but your console has nothing for it | The deployed PP monitor is part-way through sending it | Wait for PP to finish, then re-tag and `Notify` |
-| **Tickets you didn't send appear in the console**, usually with 403 errors (e.g. `Error processing ticket 2529 … 403 (Forbidden)`) | A local timer run is processing the tagged PP tickets. Either the timer isn't disabled, or a timer run from an earlier session has resumed – Durable Functions keeps its state in Azurite. The 403s are old closed tickets (see Known issues). | Stop the function. Check `AzureWebJobs.BackgroundTaskEntryPoint.Disabled` is `true`. In Azure Storage Explorer → Emulator, delete everything named `testhubname…` (tables, queues, blob containers). Start again. **Don't leave it running** – it could send real PP tickets to your stub and remove their tags, so they'd never reach PP ServiceNow/PCRM. |
+| **Tickets you didn't send appear in the console** | A local timer run is processing the tagged PP tickets. Either the timer isn't disabled, or a timer run from an earlier session has resumed – Durable Functions keeps its state in Azurite. | Stop the function. Check `AzureWebJobs.BackgroundTaskEntryPoint.Disabled` is `true`. In Azure Storage Explorer → Emulator, delete everything named `testhubname…` (tables, queues, blob containers). Start again. **Don't leave it running** – it could send real PP tickets to your stub and remove their tags, so they'd never reach PP ServiceNow/PCRM. |
 | **409 Conflict** in the function console straight after creating a ticket | Zendesk makes its own update to a new ticket a second or two after it's created (that's what adds `ar_suggest_true`). If the monitor reads the ticket before that update and writes after it, the safe update is rejected – by design. | Nothing – the retry re-reads the ticket and succeeds. If you're debugging, press Continue. The create snippet's 5-second wait avoids it. |
 | **429 Too Many Requests** from Zendesk | Zendesk is rate-limiting the API account. Your tests, your local monitor and the deployed PP monitor all share it. | Wait a minute and try again. Don't carry on with a test until the call succeeds. |
-| The console is flooded with storage request logging | The quieter logging in `host.json` is missing (e.g. after a `git stash`) | Re-add it (section 10, setup step 6) |
+| The console is flooded with storage request logging | The quieter logging in `host.json` is missing (e.g. after a `git stash`) | Re-add it (section 10, setup step 5) |
 
 ---
 
