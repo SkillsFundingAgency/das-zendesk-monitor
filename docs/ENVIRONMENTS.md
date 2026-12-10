@@ -1,13 +1,20 @@
 # Zendesk Monitor – Environments
 
 How the deployed environments are set up, and how to troubleshoot calls to the middleware. For how the monitor works and how to run it locally, see the [Developer Guide](DEVELOPER-GUIDE.md).
-
 ## Which environment to test in
 
-**PP is the only fully working test environment** (December 2026). It runs against the pre-production Zendesk (`esfa-preprod`) and the pre-production middleware (APIM `helpdesk-events` API), which passes tickets on to PP ServiceNow and PCRM.
+**PP is the only fully working test environment** (December 2026).
+
+| | PP |
+|---|---|
+| Zendesk | Pre-production Zendesk (`esfa-preprod.zendesk.com`) – set by `ZendeskUrl` in the variable group |
+| Middleware | Pre-production middleware (APIM `helpdesk-events` API) – set by `MiddlewareUrl` |
+| ServiceNow | Escalations from PP have been arriving in `dfetest.service-now.com` (December 2026). The **middleware** decides which ServiceNow instance to use, not the monitor – if PP tickets don't appear there, check with the middleware team. |
+| PCRM | Hand-offs go to PP PCRM, also decided by the middleware. |
+
+Tickets escalated in the PP Zendesk (`esfa-preprod.zendesk.com`) should appear in `dfetest.service-now.com`. When the escalation has gone through, the ServiceNow incident number is written back to the Zendesk ticket. If there's no incident number after a few minutes, check the ticket's tags (stuck on `sending_…` means the send failed) and the monitor's logs (see [Troubleshooting middleware calls](#troubleshooting-middleware-calls)).
 
 There's a pipeline stage for TEST, but at the time of writing no working middleware is available there. Use TEST only to check that a build deploys and starts.
-
 ## Where to find the settings
 
 The URLs, accounts and credentials for each environment are in its Azure DevOps **variable group** (Pipelines → Library). They aren't documented here because this repo is public.
