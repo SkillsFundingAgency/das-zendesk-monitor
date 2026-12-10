@@ -1,5 +1,9 @@
 Zendesk does not provide guaranteed delivery of messages via its webhooks.  This design attempts to provide after-market features to provide such guarantee.
 
+**New to this repo?** Start with the [Developer Guide](docs/DEVELOPER-GUIDE.md) – what the monitor does, how it processes tickets, and how to run and test it locally.
+
+**Deploying or testing?** See [Environments](docs/ENVIRONMENTS.md) – what each environment uses and how to troubleshoot the middleware.
+
 # Integration Overview
 
 Zendesk is used by the Apprenticeship Service as one of a number of customer interaction tracking systems.  As part of the lifecycle of some tickets, investigation is may be required by teams that use one of the other systems.  At this point, the Zendesk tickets must be transferred to the other system, and the other system's updates must be transferred back to the Zendesk ticket.
